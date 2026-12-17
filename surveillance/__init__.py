@@ -1,0 +1,1 @@
+"""Drone surveillance processing pipeline."""

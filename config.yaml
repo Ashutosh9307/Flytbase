@@ -1,0 +1,85 @@
+pipeline:
+  video_path: /home/ashutosh/Downloads/test_vidio.mp4
+  output_dir: data/output
+  # Use a local YOLO weights file or an Ultralytics model name, e.g. yolov8n.pt.
+  model_path: /home/ashutosh/Downloads/yolo26n.pt
+  confidence: 0.5
+  iou: 0.45
+  device: auto
+  tracker: botsort.yaml
+  frame_stride: 1
+
+telemetry:
+  mode: synthetic # synthetic | file
+  # Deterministic demo flight path. These are illustrative coordinates.
+  origin_latitude: 37.4219999
+  origin_longitude: 122.0840575
+  origin_altitude_m: 30
+  speed_mps: 1.2
+  heading_degrees: 45
+
+activities:
+  primary_classes: [person, car, truck, bus, motorcycle, horse, sheep, giraffe]
+  context_classes: [car, truck, bus, motorcycle, giraffe]
+  # Distances are in image pixels. Tune proximity_px for the camera and video resolution.
+  proximity_px: 120
+  approach_delta_px: 3.0
+  history_frames: 12
+  labels:
+    default: object_detected
+  relationships:
+
+    - label: humans_with_car
+      primary_classes: [person]
+      context_classes: [car, truck, bus, motorcycle]
+      condition: proximity
+
+    - label: humans_with_animal
+      primary_classes: [person]
+      context_classes: [giraffe]
+      condition: proximity
+
+alerts:
+  # The class names must exist in the selected YOLO weights.
+  rules:
+    - id: person_detected
+      class_names: [person]
+      trigger: detected
+      severity: high
+      message: Person detected on the monitored property
+
+    - id: person_loitering
+      class_names: [person]
+      trigger: consecutive_frames
+      consecutive_frames: 90
+      severity: high
+      message: Person remained visible for the configured loitering interval
+
+    - id: vehicle_detected
+      class_names: [car, truck, bus, motorcycle]
+      trigger: detected
+      severity: medium
+      message: Vehicle detected on the monitored property
+      
+    - id: animal_detected
+      class_names: [bird, cat, dog, horse, sheep, cow, elephant, bear, zebra, giraffe]
+      trigger: detected
+      severity: low
+      message: Animal detected in the monitored area
+
+storage:
+  backend: aws # local | aws
+  local_dir: data/output/evidence
+  s3_bucket: "flytbase-assignment-730099113003-ap-southeast-2-an "
+  region: ap-south-1
+
+database:
+  enabled: True
+  port: 3306
+  user: flytbase
+  password_env: MYSQL_PASSWORD
+  database: flight_data
+  table: events
+  frame_table: frame_index
+  image_table: image_links
+  alert_table: alerts

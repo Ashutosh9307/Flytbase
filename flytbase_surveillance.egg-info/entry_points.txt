@@ -1,0 +1,2 @@
+[console_scripts]
+surveillance = surveillance.cli:main

@@ -1,0 +1,50 @@
+Changes to be done — questions answered
+
+1. When storage.backend is aws, are images saved locally? They should not be.
+
+Answer: The workflow writes each annotated image to storage.local_dir first, then uploads it to S3. It does not remove the local copy after upload, so the current implementation stores the image in both places. The local file is the upload source and remains as a local copy.
+
+2. Does the persistence agent work only after all detection finishes? It should work continuously so each detection is stored in S3 and SQL immediately.
+
+Answer: SQL persistence now runs during detection. Before frame processing begins, the workflow initializes the database and opens a live SQL persistence agent. Immediately after an image upload succeeds, it commits that image_id-to-URL mapping to image_links. At the end of processing each frame, it commits the frame row and any activity events or alerts for that frame. These writes happen during processing, so earlier committed rows remain in MySQL if a later frame or the process fails. An interrupted frame may not be committed. S3 image, frame JSON, and alert JSON uploads also happen as each detection or alert is produced. The final persistence_agent writes end-of-run event artifacts and a completion summary; it no longer performs the SQL frame/event/alert inserts.
+
+3. Does image_links only store local image paths in image_url? If images are uploaded to S3, does image_url change?
+
+Answer: image_links stores the URL/path returned by save_image. With storage.backend set to aws, image_url is an S3 URI such as s3://<bucket>/<prefix>/<img_id>/<filename>. With local storage, image_url is a local path. The frame_index table stores img_id and joins to image_links to retrieve image_url.
+
+4. In config.yaml, what are activities and alerts? How are events and severity determined?
+
+Answer: activities configures descriptive per-frame activity events. alerts configures rule-based notifications with a severity level. They are separate systems: an activity describes what a tracked object is doing or what it is near; an alert signals that a configured condition occurred.
+
+Activities settings:
+- primary_classes lists tracked classes that can produce activity events. Class names must match labels from the selected YOLO model.
+- context_classes lists classes that can act as nearby objects in a relationship. Classes listed in relationships are included as context classes too.
+- proximity_px is the maximum center-to-center distance for a proximity relationship, measured in image pixels. It is not a real-world distance. Bounding-box overlap also counts as proximity.
+- approach_delta_px is the minimum decrease in distance between samples to count as approaching when a relationship uses condition: approaching.
+- history_frames is the number of recent center points retained for each tracked object.
+- labels.default is the event name used when a tracked primary object has no matching relationship in the current frame.
+- relationships defines the object pairs that produce named activities. Each relationship has a label, primary_classes, context_classes, and a condition: overlap, proximity, or approaching.
+
+Current configured activity examples:
+- A tracked object with no matching relationship produces object_detected.
+- A person within proximity_px of a car, truck, bus, or motorcycle produces humans_with_car.
+- A person within proximity_px of a configured animal class produces human_with_animal.
+
+These events are generated per qualifying frame. Proximity is measured in pixels, so the threshold should be tuned for the camera and video resolution. The model must support the configured classes; unsupported labels will never be detected.
+
+Alerts settings:
+- rules is a list of independent detection conditions.
+- id is the stable rule name stored with the alert.
+- class_names lists the detected classes that match the rule.
+- trigger: detected fires the first time the rule matches a tracked object.
+- trigger: consecutive_frames fires after the object matches for the configured number of consecutive sampled frames. The count resets if it is not detected in a sampled frame.
+- consecutive_frames is used with the consecutive_frames trigger.
+- severity must be high, medium, or low. The alert engine normalizes legacy critical to high and info to low; other severity values are rejected.
+- message is the explanation shown for the alert.
+
+Current severity levels are high for person detection and person loitering, medium for vehicle detection, and low for animal detection. Alert rules only process detections that have a tracker ID. The pipeline confidence setting controls which model detections reach both the activity and alert logic.
+
+
+5. How does the flight assistant handle questions beyond the model's context and avoid guessing?
+
+Answer: Before calling Ollama, the dashboard assistant uses local tools over the loaded records: dataset_summary_tool returns counts and distributions; search_records_tool finds a small set of relevant records; filter_records_tool returns exact filtered counts and a limited sample; aggregate_records_tool calculates grouped counts; and get_frame_tool retrieves a specific frame. This keeps the full dataset out of the model context while still letting the tools search or aggregate it. The assistant asks Ollama for a short JSON answer, confidence score, and supporting evidence IDs. It returns the answer only when the confidence is at least 0.7 and every cited ID is present in the tool results; otherwise it shows a polite apology rather than a guessed answer. Time filters such as today or last week are declined because the records currently use video-relative times. Tool answers are limited to the records loaded by the dashboard. The assistant requests 8,192 context tokens by default; OLLAMA_NUM_CTX can be set in the backend environment to change that size, subject to the selected model and available memory.

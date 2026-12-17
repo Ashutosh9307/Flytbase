@@ -1,0 +1,58 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Drone Surveillance Pipeline — Project Report</title>
+<style>body{font-family:Arial,sans-serif;line-height:1.4;color:#202735;margin:42px}h1{color:#123b56}h2{color:#176b78;border-bottom:1px solid #b8ccd1;padding-bottom:4px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #9daeb3;padding:7px;text-align:left;vertical-align:top}th{background:#e8f1f2}pre{font-family:monospace;background:#f2f5f6;padding:12px;white-space:pre-wrap}small{color:#566}</style></head>
+<body>
+<h1>Drone Surveillance Pipeline — Project Report</h1>
+<p><b>Project:</b> Flytbase drone video surveillance prototype<br><b>Prepared:</b> 17 December 2026<br><b>Status:</b> Implementation and design summary; no end-to-end run results are asserted.</p>
+<h2>1. Overview</h2>
+<p>This project processes drone video alongside flight telemetry. It runs YOLO detection and BoT-SORT tracking, applies configurable deterministic activity and alert rules, writes annotated evidence and indexed records, and presents results in Streamlit. LangGraph coordinates ordered processing stages. A separate dashboard assistant can retrieve relevant records and ask a local Ollama model to summarize them. The implementation is a prototype, not an industrially reliable, safety-certified, or emergency-response system.</p>
+<h2>2. Approach and architecture</h2>
+<pre>Config + video + telemetry JSON
+                │
+                ▼
+       Telemetry agent
+ Load logs and align a record to each frame
+                │
+                ▼
+ Detection / tracking agent ◄──── YOLO weights + BoT-SORT
+                │
+        ┌───────┴──────────┐
+        ▼                  ▼
+ Activity heuristics   Alert rules
+        │                  │
+        └────────┬─────────┘
+                 ▼
+      Annotated frame evidence
+                 │
+                 ▼
+      Persistence and dashboard
+       ├── JSONL / local files
+       ├── S3 (optional)
+       └── MySQL (optional)
+                 │
+                 ▼
+       Streamlit visualization
+       └── local Ollama Q&amp;A (optional)</pre>
+<p>The processing graph is telemetry → detection/tracking → activity → evidence → persistence. Activity and alert stages are Python rules, not LLM decisions. The dashboard assistant is separate and sends a compact retrieved evidence bundle to Ollama. Synthetic mode creates illustrative per-frame coordinates. File mode supports JSON lists and Parrot-style headers/data. With timestamps and a known video offset, each frame uses the nearest elapsed-time sample; otherwise proportional buckets select the middle record.</p>
+<h2>3. Assumptions</h2>
+<ul><li>YOLO weights contain the configured classes. Specialized classes such as ponds and roads require suitable custom weights.</li><li>Track IDs remain useful across sampled frames, though missed detections can break tracks.</li><li>Pixel distances and box relationships are initial cues, not ground distance; they vary with camera angle, altitude, and resolution.</li><li>Timestamp alignment assumes usable, ascending elapsed times. Synthetic telemetry is never real aircraft location.</li><li>S3 and MySQL are optional and depend on valid credentials, network, region, and schema settings.</li></ul>
+<h2>4. Tool choices</h2>
+<table><tr><th>Tool</th><th>Role and reason</th></tr><tr><td>YOLO / Ultralytics</td><td>Object detection using configurable weights and confidence/IoU thresholds.</td></tr><tr><td>BoT-SORT</td><td>Maintains track IDs for repeated observations and consecutive-frame rules.</td></tr><tr><td>LangGraph</td><td>Makes ordered stages and state handoffs explicit; no LLM chooses processing tools.</td></tr><tr><td>Python rules</td><td>Inspectable, configurable activity and alert decisions.</td></tr><tr><td>OpenCV and JSONL</td><td>Video frames, annotated JPEGs, and simple local records.</td></tr><tr><td>S3 / MySQL</td><td>Optional object storage for evidence and relational metadata/indexing.</td></tr><tr><td>Streamlit / Ollama</td><td>Dashboard and optional local-model Q&amp;A over retrieved records.</td></tr></table>
+<p><b>CLIP vs. BLIP:</b> Neither is used. Detection uses YOLO; image captioning is not implemented. A VLM could be evaluated later against a defined dataset, but should not replace verified evidence fields.</p>
+<h2>5. Testing and validation</h2>
+<p><code>test_connections.py</code> attempts MySQL SELECT 1 and an S3 bucket reachability check. It is not an end-to-end test, and no run result is recorded here. No verified dynamic-input, emergency-scenario, or measured model-quality result was present in the inspected artifacts.</p>
+<table><tr><th>Scenario to test</th><th>Evidence to capture</th></tr><tr><td>Synthetic telemetry</td><td>Frame/sample counts and explicit synthetic labeling.</td></tr><tr><td>Timestamped real logs</td><td>Hand-check selected frame times against GPS samples.</td></tr><tr><td>Malformed inputs / unreadable video</td><td>Clear failure without misleading partial output.</td></tr><tr><td>Track loss and dynamic detections</td><td>Track IDs and alert counter reset behavior.</td></tr><tr><td>Activity and emergency-like clip</td><td>Manually review rule labels, distances, alert record, and evidence; do not imply dispatch unless implemented.</td></tr><tr><td>Storage failure / empty dashboard data</td><td>Retained commits, recovery, and clear dashboard error behavior.</td></tr></table>
+<h2>6. Results and examples</h2>
+<p>Actual counts, accuracy, latency, and flight findings are <b>not reported</b> because run artifacts and labeled evaluation results were not provided. These examples are illustrative only.</p>
+<p><b>Example frame description:</b> “Frame 120 at 00:00:04.000: person detected (track 7, confidence 0.87); telemetry and annotated evidence are attached.” Values are illustrative.</p>
+<p><b>Example activity event:</b> <code>humans_with_car</code> with person as primary class, car as context, pixel distance, approaching flag, frame index, and aligned telemetry, when configured classes and proximity rules match.</p>
+<p><b>Example alert recommendation:</b> a <code>person_detected</code> rule can emit a high-severity record with frame/time, track ID, telemetry, message, and optional evidence. This is a rule-generated record; live emergency dispatch is not implemented.</p>
+<h2>7. AI tool usage and learning</h2>
+<p><code>Agent_statements.txt</code> describes the intended six-agent responsibilities. The implementation expresses these as deterministic modules and an ordered LangGraph workflow, not six autonomous LLM agents.</p>
+<p>For this documentation task, an AI coding assistant reviewed repository files and drafted the README and report from the implementation. It did not run the pipeline, generate performance claims, or modify surveillance algorithms. No repository evidence identifies earlier AI tools used to author implementation code, so this report makes no such attribution.</p>
+<p>Potential learning areas include LangGraph orchestration, YOLO tracking, telemetry alignment, and S3/MySQL evidence persistence. These are used narrowly and require more evaluation before operational expansion.</p>
+<h2>8. Next steps</h2>
+<ol><li>Add repeatable tests for telemetry parsing/alignment, activity rules, alert timing, and storage failure handling.</li><li>Build a labeled video set and measure precision/recall and false alerts by scenario.</li><li>Calibrate camera geometry and replace pixel-only proximity with ground-plane distance where feasible.</li><li>Test track gaps, occlusion, frame stride, and time-offset errors.</li><li>Record run metadata, model/config versions, and audit logs.</li><li>Test recovery and idempotency for partial S3/MySQL failures.</li><li>Add authentication, access controls, retention, and monitoring before exposing the dashboard.</li><li>Evaluate emergency integration only with human review and a tested escalation process.</li></ol>
+<h2>9. Shareable artifact</h2>
+<p>This DOCX companion is intended for sharing or Drive upload. Upload it to Drive and use Drive sharing controls to create a link; this repository cannot publish a Drive link.</p>
+</body></html>

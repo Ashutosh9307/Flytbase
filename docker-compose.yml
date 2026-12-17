@@ -1,0 +1,22 @@
+services:
+  dashboard:
+    build: .
+    ports:
+      - "8501:8501"
+    volumes:
+      - ./data:/app/data
+      - ./config.yaml:/app/config.yaml:ro
+    env_file:
+      - .env
+    restart: unless-stopped
+  # Run processing on demand with: docker compose run --rm processor
+  processor:
+    build: .
+    entrypoint: ["python", "main.py", "--config", "config.yaml"]
+    volumes:
+      - ./data:/app/data
+      - ./models:/app/models:ro
+      - ./config.yaml:/app/config.yaml:ro
+    env_file:
+      - .env
+    profiles: ["processing"]

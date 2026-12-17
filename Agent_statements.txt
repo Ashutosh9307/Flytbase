@@ -1,0 +1,10 @@
+I need a industrial grade Agentic AI based surviellance system.
+Below is the listed task for each agent:
+1.I will provide video and its logs file(json) inside a config file in our directory, extract the logs for each frame. ex. if video is 5 min and logs are 3000 then for each frame there is 10 logs, so for each frame get the middle log among those 1o logs.
+2.Agent will run inference using YOLO model and detects and track the objects in the model class. example: if model has classes of animals(deer,zebra,etc),pond,roads,etc.
+3.Then based on this detections and tracking the agent will estimate the primary object (which will be described in config file). The agent will predicts the primary object movement and sudden activities, such as if primary object is deer, then if deer is detected and it is near a road and the distance between deer and road is reducing then agent will return that the primary object is crossing the road.
+4.When agent3 will return its values, then this agent will grabs the drones current location (lat,long,altitude) from agent 1 and captures the frame when deer is detected with certain activity(this activity can be anything, like deer crossing roads,or deer are inside a pond,etc.).Then this agent will return that results (drones location,captured annoted image).
+5.This agent will make manage the database of this results, where detected images will be store in AWS s3 bucket and that image s3 URL will be saved inside our MYSQL table(which has columns of data,time,imglink,exclusion,drones all data lat,long,altitude,etc.)
+6.This agent manages the Dashboard visualization,(currently create a Dashboard using streamlit, which can run on network continuouly).
+
+If for continuouly deploying on streamlit URL use the docker container.
