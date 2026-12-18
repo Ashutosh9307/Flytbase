@@ -3,7 +3,7 @@ pipeline:
   output_dir: data/output
   # Use a local YOLO weights file or an Ultralytics model name, e.g. yolov8n.pt.
   model_path: /home/ashutosh/Downloads/yolo26n.pt
-  confidence: 0.5
+  confidence: 0.4
   iou: 0.45
   device: auto
   tracker: botsort.yaml

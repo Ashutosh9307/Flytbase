@@ -54,7 +54,8 @@ config_path = Path("config.yaml")
 output_dir = Path("data/output")
 config = load_config(config_path) if config_path.exists() else None
 use_mysql = st.sidebar.toggle(
-    "Read from MySQL", value=bool(config and config.get("database", {}).get("enabled", False)))
+    "Data source: Local / Server (MySQL)", value=bool(config and config.get("database", {}).get("enabled", False)),
+    help="Enabled uses the server MySQL database. Disabled reads local JSONL results.")
 
 frames, events, alerts = [], [], []
 store = None
@@ -195,21 +196,28 @@ with alert_tab:
                 st.json({k: row.get(k) for k in ("rule_id", "class_name", "track_id", "latitude", "longitude", "altitude")})
 
 with assistant_tab:
-    st.subheader("Ask about the loaded flight data")
-    st.caption("Answers are grounded in the frames, activity events, and alerts currently loaded above.")
-    with st.form("flight_assistant_form"):
-        question = st.text_input("Your question", placeholder="Which alerts involved a person?")
-        ask = st.form_submit_button("Ask")
-    if ask:
+    st.subheader("Flight assistant")
+    st.caption("Ask about the agent pipeline or loaded flight data. Follow-up questions keep the conversation context.")
+    if "flight_assistant_messages" not in st.session_state:
+        st.session_state["flight_assistant_messages"] = []
+    for message in st.session_state["flight_assistant_messages"]:
+        with st.chat_message(message["role"]):
+            st.markdown(message["content"])
+    question = st.chat_input("Ask about the agents, frames, events, or alerts…", key="flight_assistant_input")
+    if question:
+        st.session_state["flight_assistant_messages"].append({"role": "user", "content": question})
         try:
-            with st.spinner("Searching the loaded dashboard data…"):
-                assistant = DashboardAssistantAgent(frames, events, alerts)
-                answer, used_model = assistant.ask(question)
-            st.session_state["flight_assistant_answer"] = answer
+            with st.spinner("The flight assistant is thinking…"):
+                agent_context_path = Path("Agent_statements.txt")
+                agent_context = agent_context_path.read_text(encoding="utf-8") if agent_context_path.exists() else ""
+                assistant = DashboardAssistantAgent(frames, events, alerts, agent_context=agent_context)
+                history = st.session_state["flight_assistant_messages"][:-1]
+                answer, used_model = assistant.ask(question, history=history)
+            st.session_state["flight_assistant_messages"].append({"role": "assistant", "content": answer})
             st.session_state["flight_assistant_model"] = used_model
         except Exception as exc:
-            st.error(f"Could not answer with Ollama: {exc}")
-    if st.session_state.get("flight_assistant_answer"):
-        st.markdown(st.session_state["flight_assistant_answer"])
-        if st.session_state.get("flight_assistant_model"):
-            st.caption(f"Local model: {st.session_state['flight_assistant_model']}")
+            error = f"Could not answer with Ollama: {exc}"
+            st.session_state["flight_assistant_messages"].append({"role": "assistant", "content": error})
+        st.rerun()
+    if st.session_state.get("flight_assistant_model"):
+        st.caption(f"Local model: {st.session_state['flight_assistant_model']}")

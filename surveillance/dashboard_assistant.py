@@ -72,21 +72,29 @@ class DashboardAssistantAgent:
     """Run focused data tools, then ask Ollama for a concise evidence-based answer."""
 
     def __init__(self, frames: list[dict[str, Any]], events: list[dict[str, Any]],
-                 alerts: list[dict[str, Any]]):
+                 alerts: list[dict[str, Any]], agent_context: str = ""):
         load_dotenv()
         self.datasets = {"frames": frames, "events": events, "alerts": alerts}
+        self.agent_context = agent_context.strip()
         self.model = os.getenv("OLLAMA_MODEL", "").strip()
         self.host = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
 
-    def ask(self, question: str) -> tuple[str, str]:
+    def ask(self, question: str, history: list[dict[str, str]] | None = None) -> tuple[str, str]:
         question = question.strip()
         if not question:
             raise ValueError("Enter a question first.")
+        if not self._is_technical_query(question) and not any(
+                self._is_technical_query(item.get("content", ""))
+                for item in (history or [])[-4:] if item.get("role") == "user"):
+            return self._ask_general(question, history), self.model
         direct_alert_answer = self._answer_alert_class_question(question)
         if direct_alert_answer is not None:
             return direct_alert_answer, self.model
-        evidence, can_answer_from_data = self._run_tools(question)
-        if not can_answer_from_data or not any(self.datasets.values()):
+        evidence, _ = self._run_tools(question)
+        if self.agent_context:
+            evidence.append({"tool": "agent_context", "evidence_id": "agent_context",
+                             "context": self.agent_context})
+        if self._unsupported_time_question(question):
             return _APOLOGY, self.model
         if not self.model:
             self.model = self._first_installed_model(self.host)
@@ -100,6 +108,8 @@ class DashboardAssistantAgent:
                 "role": "system",
                 "content": (
                     "Answer the dashboard user's question using only the supplied tool results. "
+                    "You may also explain the surveillance agent pipeline from the provided agent context; "
+                    "clearly distinguish pipeline design facts from facts observed in this flight's data. "
                     "Use the available tools when the supplied evidence does not directly answer the question. "
                     "Do not infer facts that are absent from the results. If the requested fact is not supported, "
                     "return low confidence. Keep the answer to one or two short sentences (60 words maximum). "
@@ -113,10 +123,16 @@ class DashboardAssistantAgent:
             },
             {
                 "role": "user",
-                "content": f"Question: {question}\n\nInitial tool results:\n"
+                "content": f"Agent context:\n{self.agent_context or 'No agent description supplied.'}\n\n"
+                           f"Question: {question}\n\nInitial tool results:\n"
                            f"{json.dumps(evidence, ensure_ascii=False, default=str)}",
             },
         ]
+        for item in (history or [])[-8:]:
+            role = item.get("role")
+            content = item.get("content", "")
+            if role in {"user", "assistant"} and content:
+                messages.insert(-1, {"role": role, "content": content})
         request_body = {
             "model": self.model,
             "messages": messages,
@@ -147,6 +163,47 @@ class DashboardAssistantAgent:
         response = self._request_with_context_fallback(request_body, evidence, question)
         return self._validated_answer(response.get("message", {}).get("content", ""), evidence, question)
 
+    def _ask_general(self, question: str, history: list[dict[str, str]] | None) -> str:
+        """Handle ordinary conversation without dashboard tools or evidence formatting."""
+        if not self.model:
+            self.model = self._first_installed_model(self.host)
+        try:
+            num_ctx = max(2048, min(131072, int(os.getenv("OLLAMA_NUM_CTX", "8192"))))
+        except ValueError:
+            num_ctx = 8192
+        messages = [{"role": "system", "content": (
+            "You are a friendly, conversational chatbot for a drone surveillance dashboard. "
+            "Respond naturally to greetings, general questions, and casual conversation. "
+            "Keep replies clear and appropriately brief. Do not claim you inspected flight data "
+            "or performed actions unless a technical query supplied that evidence."
+        )}]
+        for item in (history or [])[-12:]:
+            role, content = item.get("role"), item.get("content", "")
+            if role in {"user", "assistant"} and content:
+                messages.append({"role": role, "content": content})
+        messages.append({"role": "user", "content": question})
+        response = self._request("/api/chat", {
+            "model": self.model,
+            "messages": messages,
+            "stream": False,
+            "keep_alive": "10m",
+            "options": {"temperature": 0.7, "num_predict": 300, "num_ctx": num_ctx},
+        })
+        answer = str(response.get("message", {}).get("content", "")).strip()
+        if not answer:
+            raise RuntimeError("Ollama returned an empty response. Check that the selected model is running.")
+        return answer
+
+    @staticmethod
+    def _is_technical_query(question: str) -> bool:
+        """Route dashboard, agent, or flight-data questions through evidence tools."""
+        return bool(re.search(
+            r"\b(agent|pipeline|surveillance|drone|flight|video|frame|detection|detected|"
+            r"object|track|telemetry|latitude|longitude|altitude|alert|activity|event|"
+            r"mysql|database|record|evidence|image|yolo|model|ollama|data|dashboard)\b",
+            question.lower(),
+        ))
+
     def _answer_alert_class_question(self, question: str) -> str | None:
         """Answer straightforward alert/class lookups from alert rows directly."""
         text = question.lower()
@@ -159,6 +216,8 @@ class DashboardAssistantAgent:
 
         person_alerts = []
         for alert in alerts:
+            if not isinstance(alert, dict):
+                continue
             searchable = " ".join(str(alert.get(field, "")) for field in (
                 "class_name", "message", "rule_id", "primary_class",
             )).lower().replace("_", " ")
@@ -182,7 +241,12 @@ class DashboardAssistantAgent:
             descriptions.append(detail)
 
         answer = "Person related alert" if len(person_alerts) == 1 else "Person related alerts"
-        return answer + ": " + "; ".join(descriptions) + "."
+        answer += ": " + "; ".join(descriptions)
+        if len(person_alerts) > len(descriptions):
+            answer += f". Showing {len(descriptions)} of {len(person_alerts)} matching alerts."
+        else:
+            answer += "."
+        return answer
 
     def _request_with_context_fallback(self, body: dict[str, Any],
                                        evidence: list[dict[str, Any]],
@@ -271,7 +335,8 @@ class DashboardAssistantAgent:
             return self._fallback_answer(question, evidence), self.model
         direct_ids = {item for item in valid_ids
                       if item.startswith(("aggregate:", "filter:", "frame:", "event:", "alert:"))}
-        if not direct_ids.intersection(cited_ids) and cited_ids != ["dataset_summary"]:
+        if not direct_ids.intersection(cited_ids) and cited_ids != ["dataset_summary"] \
+                and "agent_context" not in cited_ids:
             return self._fallback_answer(question, evidence), self.model
         return answer, self.model
 
@@ -307,6 +372,10 @@ class DashboardAssistantAgent:
         for item in reversed(evidence):
             if item.get("tool") == "aggregate_records":
                 counts = item.get("group_counts", {})
+                if (re.search(r"\b(how many|count|number|total)\b", question.lower())
+                        and " by " not in f" {question.lower()} "
+                        and "record_count" in item):
+                    return f"There are {item['record_count']} loaded {item.get('source')} record(s)."
                 if counts:
                     rendered = ", ".join(f"{name}: {count}" for name, count in counts.items())
                     return f"Loaded {item.get('source')} grouped by {item.get('group_by')}: {rendered}."
@@ -317,6 +386,17 @@ class DashboardAssistantAgent:
             if item.get("tool") == "get_frame":
                 frame = item.get("record") or {}
                 detections = frame.get("detections", [])
+                telemetry = frame.get("telemetry") or {}
+                if any(term in question.lower() for term in ("where", "location", "coordinate", "latitude", "longitude")):
+                    latitude = telemetry.get("latitude", telemetry.get("lat"))
+                    longitude = telemetry.get("longitude", telemetry.get("lon", telemetry.get("lng")))
+                    altitude = telemetry.get("altitude", telemetry.get("alt", telemetry.get("altitude_m")))
+                    if latitude is not None and longitude is not None:
+                        result = (f"Frame {frame.get('frame_index')} telemetry: "
+                                  f"latitude {latitude}, longitude {longitude}")
+                        if altitude is not None:
+                            result += f", altitude {altitude}"
+                        return result + "."
                 labels = ", ".join(str(row.get("class_name", "object")) for row in detections)
                 if labels:
                     return f"Frame {frame.get('frame_index')} contains: {labels}."
@@ -423,7 +503,6 @@ class DashboardAssistantAgent:
         """Route a question through bounded summary/search/filter/aggregate tools."""
         results: list[dict[str, Any]] = [self.dataset_summary_tool()]
         relevant = False
-        terms = self._normalized_terms(question)
         count_question = bool(re.search(
             r"\b(how many|count|number|total|most|least|frequency|breakdown|distribution)\b",
             question.lower(),
@@ -447,10 +526,13 @@ class DashboardAssistantAgent:
             aggregate = self.aggregate_records_tool(source, group_by)
             results.append(aggregate)
             relevant = True
-            class_name = self._mentioned_class(terms)
-            if class_name:
-                filtered = self.filter_records_tool(source, "class_name", class_name, limit=3)
+            filter_spec = self._filter_for_question(question, source)
+            if filter_spec:
+                field, value = filter_spec
+                filtered = self.filter_records_tool(source, field, value, limit=5)
                 results.append(filtered)
+                relevant = bool(filtered.get("exact_match_count", 0)) or bool(
+                    filtered.get("matching_frame_count", 0)) or relevant
         elif not frame_record:
             search = self.search_records_tool(question, source="all", top_k=4)
             results.append(search)
@@ -460,21 +542,25 @@ class DashboardAssistantAgent:
                 field, value = filter_spec
                 filtered = self.filter_records_tool(source, field, value, limit=5)
                 results.append(filtered)
-                relevant = bool(filtered.get("exact_match_count", 0)) or bool(
+                relevant = relevant or bool(filtered.get("exact_match_count", 0)) or bool(
                     filtered.get("matching_frame_count", 0))
 
         if overview_question:
             relevant = True
         # The current evidence has video-relative event times, not wall-clock
         # timestamps, so reject requests that imply an unsupported date range.
-        if re.search(
+        if self._unsupported_time_question(question):
+            relevant = False
+        return results, relevant
+
+    @staticmethod
+    def _unsupported_time_question(question: str) -> bool:
+        return bool(re.search(
             r"\b(today|yesterday|last\s+(hour|day|week|month)|this\s+(week|month)|"
             r"last\s+\d+\s+(minutes?|hours?|days?|weeks?)|past\s+\d+\s+(minutes?|hours?|days?|weeks?))\b|"
             r"\b(since|before|after)\s+20\d{2}[-/]\d{1,2}[-/]\d{1,2}\b",
             question.lower(),
-        ):
-            relevant = False
-        return results, relevant
+        ))
 
     def dataset_summary_tool(self) -> dict[str, Any]:
         frames = self.datasets["frames"]
