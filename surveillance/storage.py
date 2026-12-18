@@ -115,6 +115,22 @@ class EventStore:
     def live_sql_writer(self):
         return LiveSQLPersistenceAgent(self)
 
+    def s3_client(self):
+        """Create an S3 client from Streamlit secrets or the normal AWS env/role chain."""
+        import boto3
+
+        import streamlit as st
+
+        aws = st.secrets.get("aws", {})
+        access_key = aws.get("access_key_id") or os.environ.get("AWS_ACCESS_KEY_ID")
+        secret_key = aws.get("secret_access_key") or os.environ.get("AWS_SECRET_ACCESS_KEY")
+        region = (aws.get("region") or self.storage.get("region")
+                  or os.environ.get("AWS_DEFAULT_REGION"))
+        options: dict[str, Any] = {"region_name": region}
+        if access_key and secret_key:
+            options.update(aws_access_key_id=access_key, aws_secret_access_key=secret_key)
+        return boto3.client("s3", **options)
+
     def _table(self, setting: str = "table", default: str = "events") -> str:
         table = self.database.get(setting, default)
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", table):
@@ -158,10 +174,9 @@ class EventStore:
     def save_image(self, image_path: Path) -> tuple[str, str]:
         img_id = str(uuid.uuid4())
         if self.storage.get("backend", "local") == "aws":
-            import boto3
             bucket = self.storage["s3_bucket"].strip()
             key = f"{self.storage.get('s3_prefix', 'surveillance/events').strip('/')}/{img_id}/{image_path.name}"
-            boto3.client("s3", region_name=self.storage.get("region")).upload_file(str(image_path), bucket, key)
+            self.s3_client().upload_file(str(image_path), bucket, key)
             return img_id, f"s3://{bucket}/{key}"
         return img_id, str(image_path.resolve())
 
@@ -169,11 +184,10 @@ class EventStore:
         """Store a frame/alert manifest beside its image in the configured backend."""
         body = json.dumps(payload, default=str).encode("utf-8")
         if self.storage.get("backend", "local") == "aws":
-            import boto3
             bucket = self.storage["s3_bucket"].strip()
             prefix = self.storage.get("s3_prefix", "surveillance/events").strip("/")
             key = f"{prefix}/{category}/{filename}"
-            boto3.client("s3", region_name=self.storage.get("region")).put_object(
+            self.s3_client().put_object(
                 Bucket=bucket, Key=key, Body=body, ContentType="application/json")
             return f"s3://{bucket}/{key}"
         target = Path(self.storage.get("local_dir", "data/output/evidence")).parent / category / filename
@@ -266,9 +280,8 @@ class EventStore:
 
     def preview_url(self, image_url: str) -> str | None:
         if image_url.startswith("s3://"):
-            import boto3
             bucket, key = image_url[5:].split("/", 1)
-            return boto3.client("s3", region_name=self.storage.get("region")).generate_presigned_url(
+            return self.s3_client().generate_presigned_url(
                 "get_object", Params={"Bucket": bucket, "Key": key}, ExpiresIn=3600)
         return image_url if image_url.startswith(("http://", "https://")) else None
 

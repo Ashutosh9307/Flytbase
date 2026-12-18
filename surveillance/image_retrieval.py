@@ -20,12 +20,8 @@ class ImageRetrievalAgent:
     def get_image_from_url(self, image_url: str) -> bytes:
         """Fetch image bytes from a stored S3 URI, HTTP URL, or local path."""
         if image_url.startswith("s3://"):
-            import boto3
-
             bucket, key = image_url[5:].split("/", 1)
-            response = boto3.client(
-                "s3", region_name=self.store.storage.get("region")
-            ).get_object(Bucket=bucket, Key=key)
+            response = self.store.s3_client().get_object(Bucket=bucket, Key=key)
             try:
                 return response["Body"].read()
             finally:
