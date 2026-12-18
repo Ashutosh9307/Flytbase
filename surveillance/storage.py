@@ -1,3 +1,6 @@
+from altair import datasets
+from streamlit.proto import SelectWidgetFilterMode_pb2
+from networkx.generators import spectral_graph_forge
 import json
 import os
 import re
@@ -64,13 +67,50 @@ class EventStore:
         self.storage = config.get("storage", {})
         self.database = config.get("database", {})
 
+    # def _connect(self):
+    #     import mysql.connector
+    #     db = self.database
+    #     password = os.environ.get(db.get("password_env", "MYSQL_PASSWORD"), "")
+    #     return mysql.connector.connect(host=os.environ.get("MYSQL_HOST", "localhost"),
+    #                                    port=int(db.get("port", 3306)),
+    #                                    user=db.get("user"), password=password, database=db.get("database"))
+
     def _connect(self):
+        import streamlit as st
         import mysql.connector
+        import os
+
         db = self.database
-        password = os.environ.get(db.get("password_env", "MYSQL_PASSWORD"), "")
-        return mysql.connector.connect(host=os.environ.get("MYSQL_HOST", "localhost"),
-                                       port=int(db.get("port", 3306)),
-                                       user=db.get("user"), password=password, database=db.get("database"))
+
+        # Read credentials from Streamlit Secrets
+        if "mysql" in st.secrets:
+            mysql_config = st.secrets["mysql"]
+
+            host = mysql_config["host"]
+            port = int(mysql_config.get("port", 3306))
+            user = mysql_config["user"]
+            password = mysql_config["password"]
+            database = mysql_config["database"]
+
+        else:
+            # Local development fallback
+            password = os.environ.get(
+                db.get("password_env", "MYSQL_PASSWORD"), ""
+            )
+
+            host = os.environ.get("MYSQL_HOST", "localhost")
+            port = int(db.get("port", 3306))
+            user = db.get("user")
+            database = db.get("database")
+
+        return mysql.connector.connect(
+            host=host,
+            port=port,
+            user=user,
+            password=password,
+            database=database,
+            connection_timeout=15
+        )
 
     def live_sql_writer(self):
         return LiveSQLPersistenceAgent(self)
